@@ -193,7 +193,7 @@ with st.sidebar:
             """
             1. Open [Google AI Studio](https://aistudio.google.com/app/apikey) and sign in with Google.
             2. Click **Create API key** (select any project or create a new one).
-            3. Copy the key starting with `AIza...` and paste it above.
+            3. Copy the key starting with `AQ.Ab...` and paste it above.
             
             *Free tier — no credit card required.*
             """
