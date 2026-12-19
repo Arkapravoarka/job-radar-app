@@ -35,11 +35,12 @@ st.markdown(
         border-bottom: 1px solid #27272A;
     }
     .app-title {
-        font-size: 2.75rem;
-        font-weight: 700;
+        font-size: 2.75rem !important;
+        font-weight: 700 !important;
         letter-spacing: -0.03em;
+        line-height: 1.15 !important;
         color: #FAFAFA;
-        margin: 0;
+        margin: 0 !important;
     }
     .app-subtitle {
         font-size: 0.95rem;
