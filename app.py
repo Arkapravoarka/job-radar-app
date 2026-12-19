@@ -211,11 +211,7 @@ with st.sidebar:
         value=False,
         help="Off by default to avoid LinkedIn 429 rate limits on shared cloud IPs.",
     )
-    enable_cv_tailoring = st.toggle(
-        "Enable tailored CV export",
-        value=True,
-        help="Turn off if you only want job matches and fit scores without generating .docx resumes.",
-    )
+    
     st.divider()
     st.caption("Privacy: Your API key and CV are never saved to disk or logged.")
 
