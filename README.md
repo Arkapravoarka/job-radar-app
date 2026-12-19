@@ -2,7 +2,7 @@
 
 Pull recent job postings, see how well they match your CV, and export a tailored `.docx` resume.
 
-**Live App:** [your-app-name.streamlit.app](https://your-app-name.streamlit.app)](https://jobradarcv.streamlit.app/)
+**Live App:** [jobradarcv.streamlit.app](https://jobradarcv.streamlit.app/)
 
 ## Features
 
@@ -23,5 +23,15 @@ Pull recent job postings, see how well they match your CV, and export a tailored
 
 1. Clone the repository:
    ```bash
-   git clone [https://github.com/your-username/job-radar-app.git](https://github.com/your-username/job-radar-app.git)
+   git clone [https://github.com/Arkapravoarka/job-radar-app.git](https://github.com/Arkapravoarka/job-radar-app.git)
    cd job-radar-app
+
+   Configuration
+Bring Your Own Key: Enter a Google AI Studio Gemini API key in the sidebar.
+
+Shared Key (Optional): When deploying on Streamlit Community Cloud, you can add GEMINI_API_KEY = "your-key" under App Settings > Secrets.
+
+Notes & Privacy
+Your API key and CV text are kept in session memory only and are never saved to disk or logged.
+
+LinkedIn full-description fetching is disabled by default to avoid 429 rate-limiting on shared cloud IPs.
