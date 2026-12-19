@@ -192,6 +192,11 @@ with st.sidebar:
         value=False,
         help="Off by default to avoid LinkedIn 429 rate limits on shared cloud IPs.",
     )
+    enable_cv_tailoring = st.toggle(
+        "Enable tailored CV export",
+        value=True,
+        help="Turn off if you only want job matches and fit scores without generating .docx resumes.",
+    )
     st.divider()
     st.caption("Privacy: Your API key and CV are never saved to disk or logged.")
 
@@ -296,32 +301,38 @@ with tab_scrape:
                 unsafe_allow_html=True,
             )
 
-            btn_col1, btn_col2, _ = st.columns([1.1, 1.6, 3.3])
+            if enable_cv_tailoring:
+                btn_col1, btn_col2, _ = st.columns([1.1, 1.6, 3.3])
+            else:
+                btn_col1, _ = st.columns([1.1, 4.9])
+
             with btn_col1:
                 if m.get("url"):
                     st.link_button("View Posting", m["url"], use_container_width=True)
-            with btn_col2:
-                cache_key = f"job_{i}"
-                if cache_key not in st.session_state.docx_cache:
-                    if st.button("Tailor .docx", key=f"gen_{i}", use_container_width=True):
-                        if not api_key.strip():
-                            st.error("Enter your Gemini API key in the sidebar first.")
-                        else:
-                            with st.spinner("Generating tailored .docx..."):
-                                fname, fbytes = build_docx_bytes(m, cv_text, api_key)
-                                st.session_state.docx_cache[cache_key] = (fname, fbytes)
-                                st.rerun()
-                else:
-                    fname, fbytes = st.session_state.docx_cache[cache_key]
-                    st.download_button(
-                        label="Download .docx",
-                        data=fbytes,
-                        file_name=fname,
-                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        key=f"dl_{i}",
-                        type="primary",
-                        use_container_width=True,
-                    )
+
+            if enable_cv_tailoring:
+                with btn_col2:
+                    cache_key = f"job_{i}"
+                    if cache_key not in st.session_state.docx_cache:
+                        if st.button("Tailor .docx", key=f"gen_{i}", use_container_width=True):
+                            if not api_key.strip():
+                                st.error("Enter your Gemini API key in the sidebar first.")
+                            else:
+                                with st.spinner("Generating tailored .docx..."):
+                                    fname, fbytes = build_docx_bytes(m, cv_text, api_key)
+                                    st.session_state.docx_cache[cache_key] = (fname, fbytes)
+                                    st.rerun()
+                    else:
+                        fname, fbytes = st.session_state.docx_cache[cache_key]
+                        st.download_button(
+                            label="Download .docx",
+                            data=fbytes,
+                            file_name=fname,
+                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            key=f"dl_{i}",
+                            type="primary",
+                            use_container_width=True,
+                        )
             st.write("")
 
 # === TAB 2: TAILOR FROM PASTED JD ===
