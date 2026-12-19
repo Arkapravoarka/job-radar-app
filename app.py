@@ -161,6 +161,7 @@ with tab_scrape:
                 "Gurugram, Haryana, India",
                 "Noida, Uttar Pradesh, India",
                 "Kolkata, West Bengal, India",
+                "Guwahati, Assam, India",
                 "India",
                 "Other (type custom)...",
             ]
