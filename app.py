@@ -173,8 +173,8 @@ def score_pill_html(score: int) -> str:
 st.markdown(
     """
     <div class="app-header">
-        <p class="app-title">Job Radar</p>
-        <p class="app-subtitle">Pull recent job postings, see how well they match your CV, and export a tailored resume.</p>
+        <p class="app-title">Job Radar by Arka</p>
+        <p class="app-subtitle">Pull recent job postings, see how well they match your CV and export a tailored resume.</p>
     </div>
     """,
     unsafe_allow_html=True,
