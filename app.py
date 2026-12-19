@@ -184,6 +184,20 @@ with st.sidebar:
         placeholder="AIza...",
         help="Stored only in your current browser session.",
     )
+    st.markdown(
+        "[Get a free Gemini API key ->](https://aistudio.google.com/app/apikey)",
+        unsafe_allow_html=False,
+    )
+    with st.expander("How to get a key (30 sec)"):
+        st.markdown(
+            """
+            1. Open [Google AI Studio](https://aistudio.google.com/app/apikey) and sign in with Google.
+            2. Click **Create API key** (select any project or create a new one).
+            3. Copy the key starting with `AIza...` and paste it above.
+            
+            *Free tier — no credit card required.*
+            """
+        )
     st.divider()
     min_score = st.slider("Minimum Match Score", 1, 10, 7)
     max_jobs = st.slider("Max Jobs to Evaluate", 10, 80, 30, step=10)
