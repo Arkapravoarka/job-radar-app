@@ -10,8 +10,8 @@ import job_matcher as jm
 
 # --- PAGE CONFIG ---
 st.set_page_config(
-    page_title="Job Radar | AI CV Matcher",
-    page_icon="🎯",
+    page_title="Job Radar | Arka's AI CV Matcher",
+    page_icon="🧛‍♂️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
