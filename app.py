@@ -187,7 +187,7 @@ with st.sidebar:
     api_key = st.text_input(
         "Gemini API Key",
         type="password",
-        placeholder="AIza...",
+        placeholder="AQ.Ab...",
         help="Stored only in your current browser session.",
     )
     st.markdown(
