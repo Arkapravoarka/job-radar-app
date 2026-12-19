@@ -24,7 +24,7 @@ st.markdown(
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
     }
     .block-container {
-        padding-top: 2.2rem;
+        padding-top: 4.5rem;
         padding-bottom: 3rem;
         max-width: 1080px;
     }
