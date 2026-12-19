@@ -95,7 +95,7 @@ st.markdown(
     """
     <div class="hero-box">
         <p class="hero-title">🎯 Job Radar</p>
-        <p class="hero-sub">Pull recent roles, see how well they match your CV and export a tailored resume.</p>
+        <p class="hero-sub">Pull recent job postings, see how well they match your CV and export a tailored resume.</p>
     </div>
     """,
     unsafe_allow_html=True,
