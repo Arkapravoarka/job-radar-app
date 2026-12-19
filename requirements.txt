@@ -4,3 +4,4 @@ google-genai
 pydantic
 pandas
 python-docx
+pypdf
