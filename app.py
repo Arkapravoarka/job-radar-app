@@ -301,6 +301,42 @@ with tab_scrape:
         m2.metric(f"Matches (>= {min_score}/10)", len(matches))
         m3.metric("Top Fit Score", f"{matches[0]['score']}/10")
 
+        # --- BATCH GENERATE BAR ---
+        if enable_cv_tailoring:
+            selected_indices = [
+                i for i in range(len(matches)) if st.session_state.get(f"sel_{i}", False)
+            ]
+            st.write("")
+            bar_col1, bar_col2 = st.columns([2, 3])
+            with bar_col1:
+                gen_selected = st.button(
+                    f"Generate CVs for Selected ({len(selected_indices)})",
+                    type="primary",
+                    disabled=len(selected_indices) == 0,
+                    use_container_width=True,
+                )
+            with bar_col2:
+                st.caption("Tick the roles you want below, then click to generate only those .docx files.")
+
+            if gen_selected:
+                if not api_key.strip():
+                    st.error("Enter your Gemini API key in the sidebar first.")
+                else:
+                    progress = st.progress(0, text="Starting CV generation...")
+                    total = len(selected_indices)
+                    for step, idx in enumerate(selected_indices, start=1):
+                        cache_key = f"job_{idx}"
+                        if cache_key not in st.session_state.docx_cache:
+                            job = matches[idx]
+                            progress.progress(
+                                (step - 1) / total,
+                                text=f"Tailoring CV {step}/{total}: {job['title']} at {job['company']}...",
+                            )
+                            fname, fbytes = build_docx_bytes(job, cv_text, api_key)
+                            st.session_state.docx_cache[cache_key] = (fname, fbytes)
+                        progress.progress(step / total, text=f"Done ({step}/{total})")
+                    st.rerun()
+
         st.write("")
         for i, m in enumerate(matches):
             st.markdown(
@@ -313,15 +349,15 @@ with tab_scrape:
                         </div>
                         {score_pill_html(m['score'])}
                     </div>
-                    <div class="job-detail"><strong>Fit:</strong> {m['reason']}</div>
-                    <div class="job-detail"><strong>Gaps:</strong> {m['gaps']}</div>
+                    <div class="card-section"><strong>Fit:</strong> {m['reason']}</div>
+                    <div class="card-section"><strong>Gaps:</strong> {m['gaps']}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
             if enable_cv_tailoring:
-                btn_col1, btn_col2, _ = st.columns([1.1, 1.6, 3.3])
+                btn_col1, btn_col2, btn_col3 = st.columns([1.1, 1.5, 3.4])
             else:
                 btn_col1, _ = st.columns([1.1, 4.9])
 
@@ -330,18 +366,9 @@ with tab_scrape:
                     st.link_button("View Posting", m["url"], use_container_width=True)
 
             if enable_cv_tailoring:
+                cache_key = f"job_{i}"
                 with btn_col2:
-                    cache_key = f"job_{i}"
-                    if cache_key not in st.session_state.docx_cache:
-                        if st.button("Tailor .docx", key=f"gen_{i}", use_container_width=True):
-                            if not api_key.strip():
-                                st.error("Enter your Gemini API key in the sidebar first.")
-                            else:
-                                with st.spinner("Generating tailored .docx..."):
-                                    fname, fbytes = build_docx_bytes(m, cv_text, api_key)
-                                    st.session_state.docx_cache[cache_key] = (fname, fbytes)
-                                    st.rerun()
-                    else:
+                    if cache_key in st.session_state.docx_cache:
                         fname, fbytes = st.session_state.docx_cache[cache_key]
                         st.download_button(
                             label="Download .docx",
@@ -352,6 +379,8 @@ with tab_scrape:
                             type="primary",
                             use_container_width=True,
                         )
+                    else:
+                        st.checkbox("Select for CV", key=f"sel_{i}")
             st.write("")
 
 # === TAB 2: TAILOR FROM PASTED JD ===
