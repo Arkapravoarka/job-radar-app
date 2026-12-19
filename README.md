@@ -29,8 +29,6 @@ Pull recent job postings, see how well they match your CV, and export a tailored
 ## Configuration
 - **Bring Your Own Key: Enter a Google AI Studio Gemini API key in the sidebar.
 
-- **Shared Key (Optional): When deploying on Streamlit Community Cloud, you can add GEMINI_API_KEY = "your-key" under App Settings > Secrets.
-
 ## Notes & Privacy
 - **Your API key and CV text are kept in session memory only and are never saved to disk or logged.
 
