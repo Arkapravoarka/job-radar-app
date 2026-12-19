@@ -35,9 +35,9 @@ st.markdown(
         border-bottom: 1px solid #27272A;
     }
     .app-title {
-        font-size: 2.5rem;
-        font-weight: 600;
-        letter-spacing: -0.025em;
+        font-size: 2.75rem;
+        font-weight: 700;
+        letter-spacing: -0.03em;
         color: #FAFAFA;
         margin: 0;
     }
