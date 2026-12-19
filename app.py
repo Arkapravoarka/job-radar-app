@@ -95,7 +95,7 @@ st.markdown(
     """
     <div class="hero-box">
         <p class="hero-title">🎯 Job Radar</p>
-        <p class="hero-sub">Scrape fresh roles, score them against your CV with Gemini, and download ATS-tailored .docx resumes.</p>
+        <p class="hero-sub">Find fresh roles, score them against your CV with Gemini and download ATS-tailored .docx resumes.</p>
     </div>
     """,
     unsafe_allow_html=True,
