@@ -151,7 +151,31 @@ with tab_scrape:
                 "Operations Analyst, Supply Chain Analyst",
             )
         with c2:
-            location = st.text_input("Primary Location", "Bengaluru, Karnataka, India")
+            POPULAR_LOCATIONS = [
+                "Bengaluru, Karnataka, India",
+                "Mumbai, Maharashtra, India",
+                "Delhi, India",
+                "Hyderabad, Telangana, India",
+                "Pune, Maharashtra, India",
+                "Chennai, Tamil Nadu, India",
+                "Gurugram, Haryana, India",
+                "Noida, Uttar Pradesh, India",
+                "Kolkata, West Bengal, India",
+                "India",
+                "Other (type custom)...",
+            ]
+            selected_loc = st.selectbox(
+                "Primary Location",
+                options=POPULAR_LOCATIONS,
+                index=0,
+            )
+            if selected_loc == "Other (type custom)...":
+                location = st.text_input(
+                    "Enter Custom Location",
+                    placeholder="e.g., Ahmedabad, Gujarat, India",
+                )
+            else:
+                location = selected_loc
         with c3:
             st.write("")
             st.write("")
