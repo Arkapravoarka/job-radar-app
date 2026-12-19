@@ -3,6 +3,7 @@ import tempfile
 
 import streamlit as st
 from docx import Document
+from pypdf import PdfReader
 from google import genai
 
 import job_matcher as jm
@@ -140,7 +141,11 @@ POPULAR_LOCATIONS = [
 
 
 def extract_cv_text(uploaded_file) -> str:
-    if uploaded_file.name.lower().endswith(".docx"):
+    name = uploaded_file.name.lower()
+    if name.endswith(".pdf"):
+        reader = PdfReader(uploaded_file)
+        return "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+    if name.endswith(".docx"):
         doc = Document(uploaded_file)
         return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
     return uploaded_file.read().decode("utf-8", errors="ignore")
@@ -218,7 +223,7 @@ with st.sidebar:
 st.markdown('<p class="section-label">1. Your Resume / CV</p>', unsafe_allow_html=True)
 cv_col1, cv_col2 = st.columns([1, 2], gap="medium")
 with cv_col1:
-    uploaded_cv = st.file_uploader("Upload .docx or .txt", type=["docx", "txt"])
+    uploaded_cv = st.file_uploader("Upload .pdf, .docx, or .txt", type=["pdf", "docx", "txt"])
 extracted = extract_cv_text(uploaded_cv) if uploaded_cv else ""
 with cv_col2:
     cv_text = st.text_area(
