@@ -28,6 +28,7 @@ SEARCH_TARGETS = [
 ]
 
 MY_CV = ""
+LAST_RATE_LIMIT_HIT = False
 
 
 # 2. OUTPUT SCHEMAS
@@ -86,6 +87,9 @@ def fetch_recent_jobs(include_linkedin_desc: bool = False, hours_old: int = 24):
 
 # 4. EVALUATE JOBS AGAINST CV
 def evaluate_jobs(jobs_df):
+    global LAST_RATE_LIMIT_HIT
+    LAST_RATE_LIMIT_HIT = False
+
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     matches = []
 
@@ -110,16 +114,42 @@ def evaluate_jobs(jobs_df):
         DESCRIPTION:
         {description[:4000]}
         """
+
+        response = None
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=MODEL_NAME,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=JobMatch,
+                        temperature=0.1,
+                    ),
+                )
+                break
+            except Exception as e:
+                err_msg = str(e).lower()
+                if "429" in err_msg or "resource_exhausted" in err_msg or "quota" in err_msg:
+                    if attempt == 0:
+                        print(f"Rate limit hit on {row.get('title')} — pausing 15s...", flush=True)
+                        time.sleep(15)
+                        continue
+                    print("Rate limit still active — returning partial results.", flush=True)
+                    LAST_RATE_LIMIT_HIT = True
+                    break
+                else:
+                    print(f"Scoring error on {row.get('title')}: {e}", flush=True)
+                    response = None
+                    break
+
+        if LAST_RATE_LIMIT_HIT:
+            break
+
+        if response is None:
+            continue
+
         try:
-            response = client.models.generate_content(
-                model=MODEL_NAME,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=JobMatch,
-                    temperature=0.1,
-                ),
-            )
             result = JobMatch.model_validate_json(response.text)
             if result.score >= MIN_SCORE:
                 matches.append({
@@ -132,9 +162,10 @@ def evaluate_jobs(jobs_df):
                     "gaps": ", ".join(result.missing_skills) or "None",
                     "description": description,
                 })
-            time.sleep(4)
         except Exception as e:
-            print(f"Scoring error on {row.get('title')}: {e}", flush=True)
+            print(f"JSON parse error on {row.get('title')}: {e}", flush=True)
+
+        time.sleep(4)
 
     return sorted(matches, key=lambda x: x["score"], reverse=True)
 
