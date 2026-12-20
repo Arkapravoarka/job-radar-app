@@ -46,6 +46,12 @@ class ExperienceItem(BaseModel):
 
 
 class TailoredResume(BaseModel):
+    name: str = Field(
+        description="Candidate's full name extracted from the CV. Return an empty string if not present."
+    )
+    contact_info: str = Field(
+        description="Single-line contact info (location, email, phone, LinkedIn) extracted from the CV, separated by ' | '. Return an empty string if not present."
+    )
     summary: str = Field(description="2-3 sentence tailored professional summary matching the JD.")
     skills: list[str] = Field(description="Top 10-14 relevant skills from the CV prioritized for this JD.")
     experience_bullets: list[ExperienceItem] = Field(
@@ -175,9 +181,9 @@ def generate_tailored_docx(job, my_cv, client):
     prompt = f"""
     Tailor the candidate's CV strictly for the job below.
     RULES:
-    - Do NOT invent skills, tools, metrics, or experiences not present in the CV.
-    - Reorder and rephrase existing bullet points to mirror keywords from the JD.
-    - Keep tone crisp, action-oriented, and ATS-friendly.
+- Do NOT invent skills, tools, metrics, or experiences not present in the CV.
+- Reorder and rephrase existing bullet points to mirror keywords from the JD.
+- Keep tone crisp, action-oriented, and ATS-friendly.
 
     CANDIDATE CV:
     {my_cv}
@@ -202,8 +208,9 @@ def generate_tailored_docx(job, my_cv, client):
     doc.styles["Normal"].font.name = "Calibri"
     doc.styles["Normal"].font.size = Pt(10.5)
 
-    doc.add_heading("Candidate Name", level=0)
-    doc.add_paragraph("City, Country | email@example.com | linkedin.com/in/yourprofile")
+    doc.add_heading(data.name.strip() or "Candidate Name", level=0)
+    if data.contact_info.strip():
+        doc.add_paragraph(data.contact_info.strip())
 
     doc.add_heading("Professional Summary", level=1)
     doc.add_paragraph(data.summary)
