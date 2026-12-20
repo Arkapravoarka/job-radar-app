@@ -1,5 +1,7 @@
 import os
 import tempfile
+import io
+import zipfile
 
 import streamlit as st
 from docx import Document
@@ -164,6 +166,41 @@ def build_docx_bytes(job_payload: dict, cv_text: str, api_key: str) -> tuple[str
         finally:
             os.chdir(orig_cwd)
 
+def build_matches_csv(matches: list[dict]) -> bytes:
+    rows = [
+        {
+            "Title": m.get("title", ""),
+            "Company": m.get("company", ""),
+            "Location": m.get("location", ""),
+            "Score": m.get("score", ""),
+            "Fit": m.get("reason", ""),
+            "Gaps": m.get("gaps", ""),
+            "Apply URL": m.get("url", ""),
+        }
+        for m in matches
+    ]
+    # utf-8-sig ensures Excel opens special characters cleanly
+    return pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig")
+
+
+def build_cvs_zip(docx_cache: dict) -> bytes:
+    buf = io.BytesIO()
+    seen_names = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for key, (fname, fbytes) in docx_cache.items():
+            if not key.startswith("job_"):
+                continue
+            # Avoid overwriting if two jobs produce the same filename
+            unique_name = fname
+            counter = 2
+            while unique_name in seen_names:
+                stem, ext = fname.rsplit(".", 1)
+                unique_name = f"{stem}_{counter}.{ext}"
+                counter += 1
+            seen_names.add(unique_name)
+            zf.writestr(unique_name, fbytes)
+    return buf.getvalue()
+
 
 def score_pill_html(score: int) -> str:
     cls = "score-high" if score >= 8 else ("score-mid" if score >= 6 else "score-low")
@@ -257,6 +294,19 @@ with tab_scrape:
         st.write("")
         run_clicked = st.button("Find Matches", type="primary", use_container_width=True)
 
+    # --- NEW FILTERS ---
+    FRESHNESS_MAP = {
+        "Last 24 hours": 24,
+        "Last 3 days": 72,
+        "Last 7 days": 168,
+    }
+    f1, f2, _ = st.columns([1.5, 1.5, 2], gap="medium")
+    with f1:
+        freshness_label = st.selectbox("Posted Within", options=list(FRESHNESS_MAP.keys()), index=0)
+        hours_old = FRESHNESS_MAP[freshness_label]
+    with f2:
+        work_mode = st.selectbox("Work Mode", options=["Both", "On-site / Hybrid", "Remote Only"], index=0)
+
     if run_clicked:
         if not api_key.strip() or not cv_text.strip():
             st.error("Enter your Gemini API key in the sidebar and provide your CV above.")
@@ -264,16 +314,24 @@ with tab_scrape:
             jm.MY_CV = cv_text
             jm.MIN_SCORE = min_score
             jm.SEARCH_TERMS = [t.strip() for t in terms_raw.split(",") if t.strip()]
-            jm.SEARCH_TARGETS = [
-                {"location": location, "is_remote": False, "label": location},
-                {"location": "India", "is_remote": True, "label": "Remote"},
-            ]
+
+            # Build targets dynamically from Work Mode
+            targets = []
+            if work_mode in ("Both", "On-site / Hybrid"):
+                targets.append({"location": location, "is_remote": False, "label": location})
+            if work_mode in ("Both", "Remote Only"):
+                targets.append({"location": "India", "is_remote": True, "label": "Remote"})
+            jm.SEARCH_TARGETS = targets
+
             os.environ["GEMINI_API_KEY"] = api_key.strip()
             st.session_state.docx_cache = {}
 
             with st.status("Running Job Radar...", expanded=True) as status:
                 st.write("Scraping listings from Indeed, LinkedIn, Google, and Naukri...")
-                jobs_df = jm.fetch_recent_jobs(include_linkedin_desc=include_linkedin_desc)
+                jobs_df = jm.fetch_recent_jobs(
+                    include_linkedin_desc=include_linkedin_desc,
+                    hours_old=hours_old,
+                )
 
                 if jobs_df is None or jobs_df.empty:
                     status.update(label="No jobs found", state="error")
