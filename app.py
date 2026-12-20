@@ -324,7 +324,9 @@ with tab_scrape:
             jm.SEARCH_TARGETS = targets
 
             os.environ["GEMINI_API_KEY"] = api_key.strip()
-            st.session_state.docx_cache = {}
+            st.session_state.docx_cache = {
+                k: v for k, v in st.session_state.docx_cache.items() if not k.startswith("job_")
+            }
 
             with st.status("Running Job Radar...", expanded=True) as status:
                 st.write("Scraping listings from Indeed, LinkedIn, Google, and Naukri...")
@@ -356,41 +358,69 @@ with tab_scrape:
         m2.metric(f"Matches (>= {min_score}/10)", len(matches))
         m3.metric("Top Fit Score", f"{matches[0]['score']}/10")
 
-        # --- BATCH GENERATE BAR ---
-        if enable_cv_tailoring:
-            selected_indices = [
-                i for i in range(len(matches)) if st.session_state.get(f"sel_{i}", False)
-            ]
-            st.write("")
-            bar_col1, bar_col2 = st.columns([2, 3])
-            with bar_col1:
-                gen_selected = st.button(
-                    f"Generate CVs for Selected ({len(selected_indices)})",
-                    type="primary",
-                    disabled=len(selected_indices) == 0,
+        # --- ACTION BAR: GENERATE / ZIP / CSV ---
+        selected_indices = [
+            i for i in range(len(matches)) if st.session_state.get(f"sel_{i}", False)
+        ]
+        ready_job_cvs = {
+            k: v for k, v in st.session_state.docx_cache.items() if k.startswith("job_")
+        }
+
+        st.write("")
+        bar_col1, bar_col2, bar_col3 = st.columns([2, 1.5, 1.5])
+
+        with bar_col1:
+            gen_selected = st.button(
+                f"Generate CVs for Selected ({len(selected_indices)})",
+                type="primary",
+                disabled=len(selected_indices) == 0,
+                use_container_width=True,
+            )
+
+        with bar_col2:
+            if ready_job_cvs:
+                st.download_button(
+                    label=f"Download All ({len(ready_job_cvs)} .zip)",
+                    data=build_cvs_zip(ready_job_cvs),
+                    file_name="tailored_cvs.zip",
+                    mime="application/zip",
                     use_container_width=True,
                 )
-            with bar_col2:
-                st.caption("Tick the roles you want below, then click to generate only those .docx files.")
+            else:
+                st.button(
+                    "Download All (.zip)",
+                    disabled=True,
+                    use_container_width=True,
+                    help="Generate at least one tailored CV to enable ZIP download.",
+                )
 
-            if gen_selected:
-                if not api_key.strip():
-                    st.error("Enter your Gemini API key in the sidebar first.")
-                else:
-                    progress = st.progress(0, text="Starting CV generation...")
-                    total = len(selected_indices)
-                    for step, idx in enumerate(selected_indices, start=1):
-                        cache_key = f"job_{idx}"
-                        if cache_key not in st.session_state.docx_cache:
-                            job = matches[idx]
-                            progress.progress(
-                                (step - 1) / total,
-                                text=f"Tailoring CV {step}/{total}: {job['title']} at {job['company']}...",
-                            )
-                            fname, fbytes = build_docx_bytes(job, cv_text, api_key)
-                            st.session_state.docx_cache[cache_key] = (fname, fbytes)
-                        progress.progress(step / total, text=f"Done ({step}/{total})")
-                    st.rerun()
+        with bar_col3:
+            st.download_button(
+                label="Download Matches (.csv)",
+                data=build_matches_csv(matches),
+                file_name="job_radar_matches.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+        if gen_selected:
+            if not api_key.strip():
+                st.error("Enter your Gemini API key in the sidebar first.")
+            else:
+                progress = st.progress(0, text="Starting CV generation...")
+                total = len(selected_indices)
+                for step, idx in enumerate(selected_indices, start=1):
+                    cache_key = f"job_{idx}"
+                    if cache_key not in st.session_state.docx_cache:
+                        job = matches[idx]
+                        progress.progress(
+                            (step - 1) / total,
+                            text=f"Tailoring CV {step}/{total}: {job['title']} at {job['company']}...",
+                        )
+                        fname, fbytes = build_docx_bytes(job, cv_text, api_key)
+                        st.session_state.docx_cache[cache_key] = (fname, fbytes)
+                    progress.progress(step / total, text=f"Done ({step}/{total})")
+                st.rerun()
 
         st.write("")
         for i, m in enumerate(matches):
@@ -411,33 +441,28 @@ with tab_scrape:
                 unsafe_allow_html=True,
             )
 
-            if enable_cv_tailoring:
-                btn_col1, btn_col2, btn_col3 = st.columns([1.1, 1.5, 3.4])
-            else:
-                btn_col1, _ = st.columns([1.1, 4.9])
-
+            btn_col1, btn_col2, btn_col3 = st.columns([1.1, 1.5, 3.4])
             with btn_col1:
                 if m.get("url"):
                     st.link_button("View Posting", m["url"], use_container_width=True)
 
-            if enable_cv_tailoring:
-                cache_key = f"job_{i}"
-                with btn_col2:
-                    if cache_key in st.session_state.docx_cache:
-                        fname, fbytes = st.session_state.docx_cache[cache_key]
-                        st.download_button(
-                            label="Download .docx",
-                            data=fbytes,
-                            file_name=fname,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            key=f"dl_{i}",
-                            type="primary",
-                            use_container_width=True,
-                        )
-                    else:
-                        st.checkbox("Select for CV", key=f"sel_{i}")
+            cache_key = f"job_{i}"
+            with btn_col2:
+                if cache_key in st.session_state.docx_cache:
+                    fname, fbytes = st.session_state.docx_cache[cache_key]
+                    st.download_button(
+                        label="Download .docx",
+                        data=fbytes,
+                        file_name=fname,
+                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        key=f"dl_{i}",
+                        type="primary",
+                        use_container_width=True,
+                    )
+                else:
+                    st.checkbox("Select for CV", key=f"sel_{i}")
             st.write("")
-
+            
 # === TAB 2: TAILOR FROM PASTED JD ===
 with tab_paste:
     p1, p2 = st.columns(2, gap="medium")
