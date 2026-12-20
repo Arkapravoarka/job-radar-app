@@ -1,5 +1,8 @@
 # Job Radar
 
+<img width="1470" height="757" alt="Screenshot 2026-12-20 at 07 12 26" src="https://github.com/user-attachments/assets/0ca7d398-6666-4ab9-a3c4-657a80f4d246" />
+
+
 Pull recent job postings, see how well they match your CV, and export a tailored `.docx` resume.
 
 **Live App:** [jobradarcv.streamlit.app](https://jobradarcv.streamlit.app/)
