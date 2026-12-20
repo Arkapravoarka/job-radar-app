@@ -54,7 +54,7 @@ class TailoredResume(BaseModel):
 
 
 # 3. FETCH LAST 24 HOURS JOBS
-def fetch_recent_jobs(include_linkedin_desc: bool = False):
+def fetch_recent_jobs(include_linkedin_desc: bool = False, hours_old: int = 24):
     all_jobs = []
     sites = ["indeed", "linkedin", "google", "naukri"]
 
@@ -70,7 +70,7 @@ def fetch_recent_jobs(include_linkedin_desc: bool = False):
                         is_remote=target["is_remote"],
                         country_indeed=COUNTRY_INDEED,
                         results_wanted=RESULTS_PER_TERM,
-                        hours_old=24,
+                        hours_old=hours_old,
                         linkedin_fetch_description=include_linkedin_desc,
                     )
                     if df is not None and not df.empty:
