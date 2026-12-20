@@ -1,13 +1,13 @@
+import io
 import os
 import tempfile
-import io
 import zipfile
-import pandas as pd
 
+import pandas as pd
 import streamlit as st
 from docx import Document
-from pypdf import PdfReader
 from google import genai
+from pypdf import PdfReader
 
 import job_matcher as jm
 
@@ -127,6 +127,8 @@ if "total_fetched" not in st.session_state:
     st.session_state.total_fetched = 0
 if "docx_cache" not in st.session_state:
     st.session_state.docx_cache = {}
+if "outreach_cache" not in st.session_state:
+    st.session_state.outreach_cache = {}
 
 POPULAR_LOCATIONS = [
     "Bengaluru, Karnataka, India",
@@ -167,6 +169,7 @@ def build_docx_bytes(job_payload: dict, cv_text: str, api_key: str) -> tuple[str
         finally:
             os.chdir(orig_cwd)
 
+
 def build_matches_csv(matches: list[dict]) -> bytes:
     rows = [
         {
@@ -180,7 +183,6 @@ def build_matches_csv(matches: list[dict]) -> bytes:
         }
         for m in matches
     ]
-    # utf-8-sig ensures Excel opens special characters cleanly
     return pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig")
 
 
@@ -191,7 +193,6 @@ def build_cvs_zip(docx_cache: dict) -> bytes:
         for key, (fname, fbytes) in docx_cache.items():
             if not key.startswith("job_"):
                 continue
-            # Avoid overwriting if two jobs produce the same filename
             unique_name = fname
             counter = 2
             while unique_name in seen_names:
@@ -201,6 +202,26 @@ def build_cvs_zip(docx_cache: dict) -> bytes:
             seen_names.add(unique_name)
             zf.writestr(unique_name, fbytes)
     return buf.getvalue()
+
+
+def generate_outreach_note(job: dict, cv_text: str, api_key: str) -> str:
+    client = genai.Client(api_key=api_key.strip())
+    prompt = f"""Write a concise, natural 3-sentence LinkedIn / cold-email outreach message to a recruiter or hiring manager for this role.
+- Sentence 1: Mention the exact role and company, plus 1 relevant strength from the CV.
+- Sentence 2: Highlight 1 concrete achievement or skill from the CV that matches the job's needs.
+- Sentence 3: Polite, low-friction call to action.
+- No placeholders like [Your Name], no fluff, no emojis, under 300 characters if possible.
+
+Role: {job.get('title', '')} at {job.get('company', '')}
+Why it fits: {job.get('reason', '')}
+Candidate CV:
+{cv_text[:3000]}
+"""
+    resp = client.models.generate_content(
+        model=jm.MODEL_NAME,
+        contents=prompt,
+    )
+    return resp.text.strip()
 
 
 def score_pill_html(score: int) -> str:
@@ -235,10 +256,10 @@ with st.sidebar:
     with st.expander("How to get a key (30 sec)"):
         st.markdown(
             """
-            1. Open [Google AI Studio](https://aistudio.google.com/app/apikey) and sign in with Google.
-            2. Click **Create API key** (select any project or create a new one).
-            3. Copy the key starting with `AQ.Ab...` and paste it above.
-            
+1. Open [Google AI Studio](https://aistudio.google.com/app/apikey) and sign in with Google.
+2. Click **Create API key** (select any project or create a new one).
+3. Copy the key starting with `AQ.Ab...` and paste it above.
+
             *Free tier — no credit card required.*
             """
         )
@@ -250,7 +271,7 @@ with st.sidebar:
         value=False,
         help="Off by default to avoid LinkedIn 429 rate limits on shared cloud IPs.",
     )
-    
+
     st.divider()
     st.caption("Privacy: Your API key and CV are never saved to disk or logged.")
 
@@ -295,7 +316,7 @@ with tab_scrape:
         st.write("")
         run_clicked = st.button("Find Matches", type="primary", use_container_width=True)
 
-    # --- NEW FILTERS ---
+    # --- FILTERS ---
     FRESHNESS_MAP = {
         "Last 24 hours": 24,
         "Last 3 days": 72,
@@ -316,7 +337,6 @@ with tab_scrape:
             jm.MIN_SCORE = min_score
             jm.SEARCH_TERMS = [t.strip() for t in terms_raw.split(",") if t.strip()]
 
-            # Build targets dynamically from Work Mode
             targets = []
             if work_mode in ("Both", "On-site / Hybrid"):
                 targets.append({"location": location, "is_remote": False, "label": location})
@@ -328,6 +348,10 @@ with tab_scrape:
             st.session_state.docx_cache = {
                 k: v for k, v in st.session_state.docx_cache.items() if not k.startswith("job_")
             }
+            st.session_state.outreach_cache = {}
+            for k in list(st.session_state.keys()):
+                if k.startswith("sel_"):
+                    del st.session_state[k]
 
             with st.status("Running Job Radar...", expanded=True) as status:
                 st.write("Scraping listings from Indeed, LinkedIn, Google, and Naukri...")
@@ -346,10 +370,19 @@ with tab_scrape:
                     subset = jobs_df.head(max_jobs)
                     st.write(f"Fetched {len(jobs_df)} unique jobs. Scoring top {len(subset)}...")
                     st.session_state.matches = jm.evaluate_jobs(subset)
-                    status.update(
-                        label=f"Done — {len(st.session_state.matches)} matches found",
-                        state="complete",
-                    )
+                    if getattr(jm, "LAST_RATE_LIMIT_HIT", False):
+                        status.update(
+                            label=f"Partial results — {len(st.session_state.matches)} matches found (rate limit hit)",
+                            state="complete",
+                        )
+                        st.warning(
+                            "Gemini free-tier rate limit reached mid-run. Showing all matches scored so far—wait ~60 seconds before running another batch."
+                        )
+                    else:
+                        status.update(
+                            label=f"Done — {len(st.session_state.matches)} matches found",
+                            state="complete",
+                        )
 
     if st.session_state.matches:
         matches = st.session_state.matches
@@ -435,14 +468,14 @@ with tab_scrape:
                         </div>
                         {score_pill_html(m['score'])}
                     </div>
-                    <div class="card-section"><strong>Fit:</strong> {m['reason']}</div>
-                    <div class="card-section"><strong>Gaps:</strong> {m['gaps']}</div>
+                    <div class="job-detail"><strong>Fit:</strong> {m['reason']}</div>
+                    <div class="job-detail"><strong>Gaps:</strong> {m['gaps']}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            btn_col1, btn_col2, btn_col3 = st.columns([1.1, 1.5, 3.4])
+            btn_col1, btn_col2, btn_col3, _ = st.columns([1.1, 1.4, 1.4, 2.1])
             with btn_col1:
                 if m.get("url"):
                     st.link_button("View Posting", m["url"], use_container_width=True)
@@ -462,8 +495,27 @@ with tab_scrape:
                     )
                 else:
                     st.checkbox("Select for CV", key=f"sel_{i}")
+
+            note_key = f"note_{i}"
+            with btn_col3:
+                if st.button("Outreach Note", key=f"btn_note_{i}", use_container_width=True):
+                    if not api_key.strip():
+                        st.error("Enter your Gemini API key in the sidebar first.")
+                    elif note_key not in st.session_state.outreach_cache:
+                        with st.spinner("Drafting note..."):
+                            try:
+                                st.session_state.outreach_cache[note_key] = generate_outreach_note(
+                                    m, cv_text, api_key
+                                )
+                            except Exception as e:
+                                st.error(f"Could not generate note: {e}")
+
+            if note_key in st.session_state.outreach_cache:
+                st.caption("Recruiter / LinkedIn Outreach Note (click top-right icon to copy):")
+                st.code(st.session_state.outreach_cache[note_key], language=None)
+
             st.write("")
-            
+
 # === TAB 2: TAILOR FROM PASTED JD ===
 with tab_paste:
     p1, p2 = st.columns(2, gap="medium")
