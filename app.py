@@ -129,6 +129,8 @@ if "docx_cache" not in st.session_state:
     st.session_state.docx_cache = {}
 if "outreach_cache" not in st.session_state:
     st.session_state.outreach_cache = {}
+if "is_demo" not in st.session_state:
+    st.session_state.is_demo = False
 
 POPULAR_LOCATIONS = [
     "Bengaluru, Karnataka, India",
@@ -143,6 +145,39 @@ POPULAR_LOCATIONS = [
     "Guwahati, Assam, India",
     "India",
     "Other (type custom)...",
+]
+
+DEMO_MATCHES = [
+    {
+        "score": 9,
+        "title": "Operations & Supply Chain Analyst",
+        "company": "Swiggy (Sample)",
+        "location": "Bengaluru, Karnataka, India",
+        "url": "https://www.linkedin.com/jobs/",
+        "reason": "Strong match on Excel, Power BI, KPI reporting, and cross-functional logistics coordination.",
+        "gaps": "SQL window functions",
+        "description": "Sample job description for demo preview.",
+    },
+    {
+        "score": 8,
+        "title": "Business Analyst – Inventory & Fulfillment",
+        "company": "Lenskart (Sample)",
+        "location": "Gurugram / Remote, India",
+        "url": "https://www.linkedin.com/jobs/",
+        "reason": "Direct overlap with inventory reconciliation, process automation, and Python-based reporting.",
+        "gaps": "Warehouse Management System (WMS) implementation",
+        "description": "Sample job description for demo preview.",
+    },
+    {
+        "score": 7,
+        "title": "Product Operations Associate",
+        "company": "Razorpay (Sample)",
+        "location": "Bengaluru, Karnataka, India",
+        "url": "https://www.linkedin.com/jobs/",
+        "reason": "Good fit for UAT testing, workflow optimization, and stakeholder alignment across ops teams.",
+        "gaps": "Jira admin workflows, SQL",
+        "description": "Sample job description for demo preview.",
+    },
 ]
 
 
@@ -289,7 +324,29 @@ with cv_col2:
         placeholder="Paste your experience, skills, and education here...",
     )
 
-st.write("")
+# --- MOBILE API KEY NOTICE + DEMO MODE ---
+if not api_key.strip():
+    notice_col, demo_col = st.columns([3.5, 1.5], gap="medium")
+    with notice_col:
+        st.info(
+            "Add your free Gemini API key in the **top-left `>` menu** to run a live search, or preview the app with sample matches."
+        )
+    with demo_col:
+        st.write("")
+        if st.button("Load Sample Results", use_container_width=True):
+            st.session_state.matches = DEMO_MATCHES
+            st.session_state.total_fetched = 42
+            st.session_state.is_demo = True
+            st.session_state.docx_cache = {
+                k: v for k, v in st.session_state.docx_cache.items() if not k.startswith("job_")
+            }
+            st.session_state.outreach_cache = {}
+            for k in list(st.session_state.keys()):
+                if k.startswith("sel_"):
+                    del st.session_state[k]
+            st.rerun()
+else:
+    st.write("")
 
 # --- TABS ---
 tab_scrape, tab_paste = st.tabs(["Live Job Search", "Tailor From Pasted JD"])
@@ -349,6 +406,7 @@ with tab_scrape:
                 k: v for k, v in st.session_state.docx_cache.items() if not k.startswith("job_")
             }
             st.session_state.outreach_cache = {}
+            st.session_state.is_demo = False
             for k in list(st.session_state.keys()):
                 if k.startswith("sel_"):
                     del st.session_state[k]
@@ -387,6 +445,20 @@ with tab_scrape:
     if st.session_state.matches:
         matches = st.session_state.matches
         st.divider()
+
+        if st.session_state.is_demo:
+            demo_msg_col, demo_clear_col = st.columns([4, 1])
+            with demo_msg_col:
+                st.caption(
+                    "Showing sample demo results. Add your Gemini API key in the sidebar to run a live search with your own CV."
+                )
+            with demo_clear_col:
+                if st.button("Clear Demo", use_container_width=True):
+                    st.session_state.matches = []
+                    st.session_state.total_fetched = 0
+                    st.session_state.is_demo = False
+                    st.rerun()
+
         m1, m2, m3 = st.columns(3)
         m1.metric("Unique Jobs Fetched", st.session_state.total_fetched)
         m2.metric(f"Matches (>= {min_score}/10)", len(matches))
