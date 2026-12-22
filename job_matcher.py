@@ -21,6 +21,7 @@ COUNTRY_INDEED = "India"
 RESULTS_PER_TERM = 5
 MIN_SCORE = 7
 MODEL_NAME = "gemini-3.5-flash-lite"
+PROXIES = []  # e.g., ["user:pass@host:port"] (used for Naukri)
 
 SEARCH_TARGETS = [
     {"location": "Bengaluru, Karnataka, India", "is_remote": False, "label": "Bengaluru"},
@@ -32,10 +33,15 @@ LAST_RATE_LIMIT_HIT = False
 
 
 # 2. OUTPUT SCHEMAS
-class JobMatch(BaseModel):
+class BatchJobMatchItem(BaseModel):
+    job_index: int = Field(description="The integer JOB_INDEX provided for this job.")
     score: int = Field(description="Fit score from 1 to 10 based strictly on CV match.")
     reason: str = Field(description="One concise sentence explaining why it fits.")
     missing_skills: list[str] = Field(description="Key requirements missing from the CV.")
+
+
+class BatchJobMatchResponse(BaseModel):
+    results: list[BatchJobMatchItem] = Field(description="Evaluation results for each job in the batch.")
 
 
 class ExperienceItem(BaseModel):
@@ -60,16 +66,23 @@ class TailoredResume(BaseModel):
     education: list[str] = Field(description="Education entries from the CV.")
 
 
-# 3. FETCH LAST 24 HOURS JOBS
-def fetch_recent_jobs(include_linkedin_desc: bool = False, hours_old: int = 24):
+# 3. FETCH RECENT JOBS
+def fetch_recent_jobs(
+    include_linkedin_desc: bool = False,
+    include_naukri: bool = False,
+    hours_old: int = 24,
+):
     all_jobs = []
-    sites = ["indeed", "linkedin", "google", "naukri"]
+    sites = ["indeed", "linkedin"]
+    if include_naukri:
+        sites.append("naukri")
 
     for term in SEARCH_TERMS:
         for target in SEARCH_TARGETS:
             print(f"Scraping '{term}' ({target['label']})...", flush=True)
             for site in sites:
                 try:
+                    site_proxies = PROXIES if (site == "naukri" and PROXIES) else None
                     df = scrape_jobs(
                         site_name=[site],
                         search_term=term,
@@ -79,9 +92,12 @@ def fetch_recent_jobs(include_linkedin_desc: bool = False, hours_old: int = 24):
                         results_wanted=RESULTS_PER_TERM,
                         hours_old=hours_old,
                         linkedin_fetch_description=include_linkedin_desc,
+                        proxies=site_proxies,
                     )
                     if df is not None and not df.empty:
                         all_jobs.append(df)
+                    elif df is not None and df.attrs.get("errors"):
+                        print(f"{site} error: {df.attrs['errors']}", flush=True)
                 except Exception as e:
                     print(f"Skipping {site} for '{term}' ({target['label']}): {e}", flush=True)
 
@@ -91,35 +107,65 @@ def fetch_recent_jobs(include_linkedin_desc: bool = False, hours_old: int = 24):
     return combined.drop_duplicates(subset=["job_url"])
 
 
-# 4. EVALUATE JOBS AGAINST CV
-def evaluate_jobs(jobs_df):
+# 3B. NEGATIVE KEYWORD FILTER (Applied before scoring to save tokens)
+def filter_negative_keywords(jobs_df: pd.DataFrame, negative_keywords: list[str]) -> pd.DataFrame:
+    if jobs_df is None or jobs_df.empty or not negative_keywords:
+        return jobs_df
+    cleaned = [kw.strip().lower() for kw in negative_keywords if kw.strip()]
+    if not cleaned:
+        return jobs_df
+
+    pattern = "|".join(re.escape(kw) for kw in cleaned)
+    titles = jobs_df["title"].fillna("").astype(str).str.lower()
+    return jobs_df[~titles.str.contains(pattern, regex=True)].reset_index(drop=True)
+
+
+# 4A. EVALUATE JOBS AGAINST CV (GEMINI BATCH SCORING — 5 JOBS/CALL)
+def evaluate_jobs(jobs_df: pd.DataFrame, batch_size: int = 5):
     global LAST_RATE_LIMIT_HIT
     LAST_RATE_LIMIT_HIT = False
 
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     matches = []
 
-    for idx, (_, row) in enumerate(jobs_df.iterrows(), start=1):
-        if idx % 25 == 0:
-            print(f"Evaluated {idx}/{len(jobs_df)} jobs...", flush=True)
-
+    valid_rows = []
+    for _, row in jobs_df.iterrows():
         description = str(row.get("description", ""))
-        if len(description) < 100:
-            continue
+        if len(description) >= 100:
+            valid_rows.append(row)
+
+    if not valid_rows:
+        return []
+
+    for start in range(0, len(valid_rows), batch_size):
+        batch = valid_rows[start : start + batch_size]
+        print(f"Scoring batch {start + 1}-{start + len(batch)} of {len(valid_rows)}...", flush=True)
+
+        jobs_block = ""
+        for local_idx, row in enumerate(batch):
+            desc = str(row.get("description", ""))[:2500]
+            jobs_block += f"""
+---
+JOB_INDEX: {local_idx}
+JOB TITLE: {row.get('title')}
+COMPANY: {row.get('company')}
+LOCATION: {row.get('location')}
+DESCRIPTION:
+{desc}
+"""
 
         prompt = f"""
-        Evaluate this job against the candidate's CV. Score 1-10 strictly on required experience,
-        domain alignment, and skills. Penalize roles requiring mandatory skills the candidate lacks.
+Evaluate each job below against the candidate's CV.
+Score each job from 1-10 strictly on required experience, domain alignment, and skills.
+Penalize roles requiring mandatory skills the candidate lacks.
+Return one result per JOB_INDEX.
 
-        CANDIDATE CV:
-        {MY_CV}
+CANDIDATE CV:
+{MY_CV[:4500]}
 
-        JOB TITLE: {row.get('title')}
-        COMPANY: {row.get('company')}
-        LOCATION: {row.get('location')}
-        DESCRIPTION:
-        {description[:4000]}
-        """
+JOBS TO EVALUATE:
+{jobs_block}
+"""
 
         response = None
         for attempt in range(2):
@@ -129,7 +175,7 @@ def evaluate_jobs(jobs_df):
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=JobMatch,
+                        response_schema=BatchJobMatchResponse,
                         temperature=0.1,
                     ),
                 )
@@ -138,14 +184,14 @@ def evaluate_jobs(jobs_df):
                 err_msg = str(e).lower()
                 if "429" in err_msg or "resource_exhausted" in err_msg or "quota" in err_msg:
                     if attempt == 0:
-                        print(f"Rate limit hit on {row.get('title')} — pausing 15s...", flush=True)
+                        print("Rate limit hit — pausing 15s before retry...", flush=True)
                         time.sleep(15)
                         continue
                     print("Rate limit still active — returning partial results.", flush=True)
                     LAST_RATE_LIMIT_HIT = True
                     break
                 else:
-                    print(f"Scoring error on {row.get('title')}: {e}", flush=True)
+                    print(f"Batch scoring error: {e}", flush=True)
                     response = None
                     break
 
@@ -156,22 +202,101 @@ def evaluate_jobs(jobs_df):
             continue
 
         try:
-            result = JobMatch.model_validate_json(response.text)
-            if result.score >= MIN_SCORE:
-                matches.append({
-                    "score": result.score,
-                    "title": row.get("title"),
-                    "company": row.get("company"),
-                    "location": row.get("location"),
-                    "url": row.get("job_url"),
-                    "reason": result.reason,
-                    "gaps": ", ".join(result.missing_skills) or "None",
-                    "description": description,
-                })
+            batch_result = BatchJobMatchResponse.model_validate_json(response.text)
+            for item in batch_result.results:
+                if 0 <= item.job_index < len(batch) and item.score >= MIN_SCORE:
+                    row = batch[item.job_index]
+                    matches.append({
+                        "score": item.score,
+                        "title": row.get("title"),
+                        "company": row.get("company"),
+                        "location": row.get("location"),
+                        "url": row.get("job_url"),
+                        "reason": item.reason,
+                        "gaps": ", ".join(item.missing_skills) or "None",
+                        "description": str(row.get("description", "")),
+                    })
         except Exception as e:
-            print(f"JSON parse error on {row.get('title')}: {e}", flush=True)
+            print(f"Batch JSON parse error: {e}", flush=True)
 
-        time.sleep(4)
+        if start + batch_size < len(valid_rows):
+            time.sleep(4)
+
+    return sorted(matches, key=lambda x: x["score"], reverse=True)
+
+
+# 4B. EVALUATE JOBS WITHOUT API KEY (LITE MODE — TF-IDF + COSINE SIMILARITY)
+def evaluate_jobs_tfidf(jobs_df: pd.DataFrame, my_cv: str, min_score: int = None):
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.metrics.pairwise import cosine_similarity
+
+    threshold = MIN_SCORE if min_score is None else min_score
+    valid_rows = []
+    descriptions = []
+
+    for _, row in jobs_df.iterrows():
+        desc = str(row.get("description", ""))
+        if len(desc) >= 100:
+            valid_rows.append(row)
+            descriptions.append(desc)
+
+    if not valid_rows or not my_cv.strip():
+        return []
+
+    vectorizer = TfidfVectorizer(
+        stop_words="english",
+        ngram_range=(1, 2),
+        max_features=3000,
+        token_pattern=r"(?u)\b[a-zA-Z][a-zA-Z0-9+#.-]{1,}\b",
+    )
+    corpus = [my_cv] + descriptions
+    tfidf_matrix = vectorizer.fit_transform(corpus)
+    feature_names = vectorizer.get_feature_names_out()
+
+    cv_vec = tfidf_matrix[0]
+    jd_vecs = tfidf_matrix[1:]
+    similarities = cosine_similarity(cv_vec, jd_vecs).flatten()
+    cv_nonzero = set(cv_vec.nonzero()[1])
+
+    matches = []
+    for idx, row in enumerate(valid_rows):
+        sim = float(similarities[idx])
+        # Typical CV-to-JD TF-IDF cosine similarity ranges from 0.05 to 0.45
+        score = min(10, max(1, round(1 + min(sim / 0.40, 1.0) * 9)))
+        if score < threshold:
+            continue
+
+        jd_row = jd_vecs[idx]
+        jd_indices = jd_row.nonzero()[1]
+        jd_weights = jd_row.data
+
+        matched_terms = []
+        missing_terms = []
+        for col_idx, weight in sorted(zip(jd_indices, jd_weights), key=lambda x: x[1], reverse=True):
+            term = feature_names[col_idx]
+            if col_idx in cv_nonzero:
+                if len(matched_terms) < 4:
+                    matched_terms.append(term)
+            else:
+                if len(missing_terms) < 5:
+                    missing_terms.append(term)
+            if len(matched_terms) >= 4 and len(missing_terms) >= 5:
+                break
+
+        overlap_pct = round(sim * 100)
+        matched_str = ", ".join(matched_terms) if matched_terms else "general keywords"
+        reason = f"Lite Mode (TF-IDF): {overlap_pct}% text similarity — matched on {matched_str}."
+
+        matches.append({
+            "score": score,
+            "title": row.get("title"),
+            "company": row.get("company"),
+            "location": row.get("location"),
+            "url": row.get("job_url"),
+            "reason": reason,
+            "gaps": ", ".join(missing_terms) or "None",
+            "description": descriptions[idx],
+        })
 
     return sorted(matches, key=lambda x: x["score"], reverse=True)
 
