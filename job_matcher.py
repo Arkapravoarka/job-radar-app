@@ -21,7 +21,7 @@ COUNTRY_INDEED = "India"
 RESULTS_PER_TERM = 5
 MIN_SCORE = 7
 MODEL_NAME = "gemini-3.5-flash-lite"
-PROXIES = []  # e.g., ["user:pass@host:port"] (used for Naukri)
+PROXIES = []  # e.g., ["user:pass@host:port"] (used for Naukri & LinkedIn)
 
 SEARCH_TARGETS = [
     {"location": "Bengaluru, Karnataka, India", "is_remote": False, "label": "Bengaluru"},
@@ -51,6 +51,12 @@ class ExperienceItem(BaseModel):
     bullets: list[str]
 
 
+class ProjectItem(BaseModel):
+    title: str = Field(description="Project name and context/organization if present.")
+    dates: str = Field(description="Project dates or duration. Return an empty string if not present.")
+    bullets: list[str] = Field(description="2-4 tailored bullet points highlighting relevant tools and outcomes.")
+
+
 class TailoredResume(BaseModel):
     name: str = Field(
         description="Candidate's full name extracted from the CV. Return an empty string if not present."
@@ -62,6 +68,10 @@ class TailoredResume(BaseModel):
     skills: list[str] = Field(description="Top 10-14 relevant skills from the CV prioritized for this JD.")
     experience_bullets: list[ExperienceItem] = Field(
         description="List of roles with 3-5 tailored bullet strings each."
+    )
+    projects: list[ProjectItem] = Field(
+        default_factory=list,
+        description="Key projects from the CV, tailored to highlight relevant skills and metrics. Return an empty list if the CV has no projects.",
     )
     education: list[str] = Field(description="Education entries from the CV.")
 
@@ -82,7 +92,7 @@ def fetch_recent_jobs(
             print(f"Scraping '{term}' ({target['label']})...", flush=True)
             for site in sites:
                 try:
-                    site_proxies = PROXIES if (site == "naukri" and PROXIES) else None
+                    site_proxies = PROXIES if (site in ("naukri", "linkedin") and PROXIES) else None
                     df = scrape_jobs(
                         site_name=[site],
                         search_term=term,
@@ -120,6 +130,23 @@ def filter_negative_keywords(jobs_df: pd.DataFrame, negative_keywords: list[str]
     return jobs_df[~titles.str.contains(pattern, regex=True)].reset_index(drop=True)
 
 
+def _prepare_valid_rows(jobs_df: pd.DataFrame) -> list:
+    valid_rows = []
+    for _, row in jobs_df.iterrows():
+        raw_desc = row.get("description", "")
+        description = "" if pd.isna(raw_desc) else str(raw_desc).strip()
+        if len(description) < 100:
+            title = str(row.get("title", "")).strip()
+            company = str(row.get("company", "")).strip()
+            loc = str(row.get("location", "")).strip()
+            if not title:
+                continue
+            row = row.copy()
+            row["description"] = f"Role: {title} at {company} ({loc}). Full description not fetched."
+        valid_rows.append(row)
+    return valid_rows
+
+
 # 4A. EVALUATE JOBS AGAINST CV (GEMINI BATCH SCORING — 5 JOBS/CALL)
 def evaluate_jobs(jobs_df: pd.DataFrame, batch_size: int = 5):
     global LAST_RATE_LIMIT_HIT
@@ -128,12 +155,7 @@ def evaluate_jobs(jobs_df: pd.DataFrame, batch_size: int = 5):
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     matches = []
 
-    valid_rows = []
-    for _, row in jobs_df.iterrows():
-        description = str(row.get("description", ""))
-        if len(description) >= 100:
-            valid_rows.append(row)
-
+    valid_rows = _prepare_valid_rows(jobs_df)
     if not valid_rows:
         return []
 
@@ -231,14 +253,8 @@ def evaluate_jobs_tfidf(jobs_df: pd.DataFrame, my_cv: str, min_score: int = None
     from sklearn.metrics.pairwise import cosine_similarity
 
     threshold = MIN_SCORE if min_score is None else min_score
-    valid_rows = []
-    descriptions = []
-
-    for _, row in jobs_df.iterrows():
-        desc = str(row.get("description", ""))
-        if len(desc) >= 100:
-            valid_rows.append(row)
-            descriptions.append(desc)
+    valid_rows = _prepare_valid_rows(jobs_df)
+    descriptions = [str(row.get("description", "")) for row in valid_rows]
 
     if not valid_rows or not my_cv.strip():
         return []
@@ -308,6 +324,7 @@ def generate_tailored_docx(job, my_cv, client):
     RULES:
 - Do NOT invent skills, tools, metrics, or experiences not present in the CV.
 - Reorder and rephrase existing bullet points to mirror keywords from the JD.
+- Include all relevant projects from the CV in the `projects` field (keep real metrics and tools intact).
 - Keep tone crisp, action-oriented, and ATS-friendly.
 
     CANDIDATE CV:
@@ -350,6 +367,16 @@ def generate_tailored_docx(job, my_cv, client):
         runner.bold = True
         for b in exp.bullets:
             doc.add_paragraph(b, style="List Bullet")
+
+    if data.projects:
+        doc.add_heading("Key Projects", level=1)
+        for proj in data.projects:
+            p = doc.add_paragraph()
+            header_text = f"{proj.title} ({proj.dates})" if proj.dates.strip() else proj.title
+            runner = p.add_run(header_text)
+            runner.bold = True
+            for b in proj.bullets:
+                doc.add_paragraph(b, style="List Bullet")
 
     doc.add_heading("Education", level=1)
     for edu in data.education:
