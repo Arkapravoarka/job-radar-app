@@ -129,6 +129,8 @@ if "docx_cache" not in st.session_state:
     st.session_state.docx_cache = {}
 if "outreach_cache" not in st.session_state:
     st.session_state.outreach_cache = {}
+if "gen_errors" not in st.session_state:
+    st.session_state.gen_errors = []
 if "is_demo" not in st.session_state:
     st.session_state.is_demo = False
 if "is_lite_mode" not in st.session_state:
@@ -183,22 +185,27 @@ DEMO_MATCHES = [
 ]
 
 
-def get_naukri_proxy() -> str:
+def get_naukri_proxies() -> list[str]:
     try:
-        return str(st.secrets.get("NAUKRI_PROXY", "")).strip()
+        raw = str(st.secrets.get("NAUKRI_PROXY", "")).strip()
+        return [p.strip() for p in raw.split(",") if p.strip()]
     except Exception:
-        return ""
+        return []
 
 
 def extract_cv_text(uploaded_file) -> str:
-    name = uploaded_file.name.lower()
-    if name.endswith(".pdf"):
-        reader = PdfReader(uploaded_file)
-        return "\n".join(page.extract_text() or "" for page in reader.pages).strip()
-    if name.endswith(".docx"):
-        doc = Document(uploaded_file)
-        return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
-    return uploaded_file.read().decode("utf-8", errors="ignore")
+    try:
+        name = uploaded_file.name.lower()
+        if name.endswith(".pdf"):
+            reader = PdfReader(uploaded_file)
+            return "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+        if name.endswith(".docx"):
+            doc = Document(uploaded_file)
+            return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
+        return uploaded_file.read().decode("utf-8", errors="ignore")
+    except Exception as e:
+        st.warning(f"Could not read uploaded file ({type(e).__name__}). Please paste your CV text directly.")
+        return ""
 
 
 def build_docx_bytes(job_payload: dict, cv_text: str, api_key: str) -> tuple[str, bytes]:
@@ -352,6 +359,7 @@ if not api_key.strip():
             st.session_state.total_fetched = 42
             st.session_state.is_demo = True
             st.session_state.is_lite_mode = False
+            st.session_state.gen_errors = []
             st.session_state.docx_cache = {
                 k: v for k, v in st.session_state.docx_cache.items() if not k.startswith("job_")
             }
@@ -415,9 +423,7 @@ with tab_scrape:
             jm.MY_CV = cv_text
             jm.MIN_SCORE = min_score
             jm.SEARCH_TERMS = [t.strip() for t in terms_raw.split(",") if t.strip()]
-
-            proxy_url = get_naukri_proxy()
-            jm.PROXIES = [proxy_url] if proxy_url else []
+            jm.PROXIES = get_naukri_proxies()
 
             targets = []
             if work_mode in ("Both", "On-site / Hybrid"):
@@ -433,6 +439,7 @@ with tab_scrape:
                 k: v for k, v in st.session_state.docx_cache.items() if not k.startswith("job_")
             }
             st.session_state.outreach_cache = {}
+            st.session_state.gen_errors = []
             st.session_state.is_demo = False
             st.session_state.is_lite_mode = use_lite_mode
             for k in list(st.session_state.keys()):
@@ -454,6 +461,10 @@ with tab_scrape:
                     st.session_state.matches = []
                     st.session_state.total_fetched = 0
                 else:
+                    if "site" in jobs_df.columns:
+                        counts = jobs_df["site"].value_counts().to_dict()
+                        st.write(f"Board breakdown: {counts}")
+
                     total_raw = len(jobs_df)
                     exclude_terms = [t.strip() for t in exclude_raw.split(",") if t.strip()]
                     if exclude_terms:
@@ -507,6 +518,7 @@ with tab_scrape:
                     st.session_state.matches = []
                     st.session_state.total_fetched = 0
                     st.session_state.is_demo = False
+                    st.session_state.gen_errors = []
                     st.rerun()
         elif st.session_state.is_lite_mode:
             st.caption(
@@ -567,6 +579,7 @@ with tab_scrape:
             if not api_key.strip():
                 st.error("Enter your Gemini API key in the sidebar first to generate tailored .docx resumes.")
             else:
+                st.session_state.gen_errors = []
                 progress = st.progress(0, text="Starting CV generation...")
                 total = len(selected_indices)
                 for step, idx in enumerate(selected_indices, start=1):
@@ -577,10 +590,22 @@ with tab_scrape:
                             (step - 1) / total,
                             text=f"Tailoring CV {step}/{total}: {job['title']} at {job['company']}...",
                         )
-                        fname, fbytes = build_docx_bytes(job, cv_text, api_key)
-                        st.session_state.docx_cache[cache_key] = (fname, fbytes)
+                        try:
+                            fname, fbytes = build_docx_bytes(job, cv_text, api_key)
+                            st.session_state.docx_cache[cache_key] = (fname, fbytes)
+                        except Exception as e:
+                            st.session_state.gen_errors.append(
+                                f"{job['title']} at {job['company']} ({type(e).__name__})"
+                            )
                     progress.progress(step / total, text=f"Done ({step}/{total})")
                 st.rerun()
+
+        if st.session_state.gen_errors:
+            st.error(
+                "Gemini temporarily failed for: "
+                + "; ".join(st.session_state.gen_errors)
+                + ". Wait a few seconds and try again."
+            )
 
         st.write("")
         for i, m in enumerate(matches):
@@ -634,7 +659,7 @@ with tab_scrape:
                                     m, cv_text, api_key
                                 )
                             except Exception as e:
-                                st.error(f"Could not generate note: {e}")
+                                st.error(f"Could not generate note ({type(e).__name__}). Try again in a few seconds.")
 
             if note_key in st.session_state.outreach_cache:
                 st.caption("Recruiter / LinkedIn Outreach Note (click top-right icon to copy):")
@@ -660,9 +685,14 @@ with tab_paste:
             st.error("Provide your Gemini API key, CV text, and the job description.")
         else:
             with st.spinner("Tailoring your resume..."):
-                payload = {"title": jd_title, "company": jd_company, "description": jd_text}
-                fname, fbytes = build_docx_bytes(payload, cv_text, api_key)
-                st.session_state.docx_cache["pasted_jd"] = (fname, fbytes)
+                try:
+                    payload = {"title": jd_title, "company": jd_company, "description": jd_text}
+                    fname, fbytes = build_docx_bytes(payload, cv_text, api_key)
+                    st.session_state.docx_cache["pasted_jd"] = (fname, fbytes)
+                except Exception as e:
+                    st.error(
+                        f"Gemini temporarily failed while tailoring your resume ({type(e).__name__}). Wait a few seconds and try again."
+                    )
 
     if "pasted_jd" in st.session_state.docx_cache:
         fname, fbytes = st.session_state.docx_cache["pasted_jd"]
