@@ -131,6 +131,8 @@ if "outreach_cache" not in st.session_state:
     st.session_state.outreach_cache = {}
 if "is_demo" not in st.session_state:
     st.session_state.is_demo = False
+if "is_lite_mode" not in st.session_state:
+    st.session_state.is_lite_mode = False
 
 POPULAR_LOCATIONS = [
     "Bengaluru, Karnataka, India",
@@ -179,6 +181,13 @@ DEMO_MATCHES = [
         "description": "Sample job description for demo preview.",
     },
 ]
+
+
+def get_naukri_proxy() -> str:
+    try:
+        return str(st.secrets.get("NAUKRI_PROXY", "")).strip()
+    except Exception:
+        return ""
 
 
 def extract_cv_text(uploaded_file) -> str:
@@ -279,10 +288,10 @@ st.markdown(
 with st.sidebar:
     st.markdown('<p class="section-label">Configuration</p>', unsafe_allow_html=True)
     api_key = st.text_input(
-        "Gemini API Key",
+        "Gemini API Key (Optional for Lite Mode)",
         type="password",
         placeholder="AQ.Ab...",
-        help="Stored only in your current browser session.",
+        help="Leave blank to run live search in Lite Mode (TF-IDF). Required for AI scoring, tailored .docx resumes, and outreach notes.",
     )
     st.markdown(
         "[Get a free Gemini API key ->](https://aistudio.google.com/app/apikey)",
@@ -305,6 +314,11 @@ with st.sidebar:
         "Fetch LinkedIn descriptions",
         value=False,
         help="Off by default to avoid LinkedIn 429 rate limits on shared cloud IPs.",
+    )
+    include_naukri = st.toggle(
+        "Include Naukri",
+        value=False,
+        help="Off by default on Cloud since Naukri blocks shared datacenter IPs unless NAUKRI_PROXY is configured in Secrets.",
     )
 
     st.divider()
@@ -329,7 +343,7 @@ if not api_key.strip():
     notice_col, demo_col = st.columns([3.5, 1.5], gap="medium")
     with notice_col:
         st.info(
-            "Add your free Gemini API key in the **top-left `>` menu** to run a live search, or preview the app with sample matches."
+            "No Gemini key? You can still run a live search in **Lite Mode (TF-IDF)** or preview sample results. Add a free key in the **top-left `>` menu** for AI scoring & tailored `.docx` resumes."
         )
     with demo_col:
         st.write("")
@@ -337,6 +351,7 @@ if not api_key.strip():
             st.session_state.matches = DEMO_MATCHES
             st.session_state.total_fetched = 42
             st.session_state.is_demo = True
+            st.session_state.is_lite_mode = False
             st.session_state.docx_cache = {
                 k: v for k, v in st.session_state.docx_cache.items() if not k.startswith("job_")
             }
@@ -379,20 +394,30 @@ with tab_scrape:
         "Last 3 days": 72,
         "Last 7 days": 168,
     }
-    f1, f2, _ = st.columns([1.5, 1.5, 2], gap="medium")
+    f1, f2, f3 = st.columns([1.3, 1.3, 2.4], gap="medium")
     with f1:
         freshness_label = st.selectbox("Posted Within", options=list(FRESHNESS_MAP.keys()), index=0)
         hours_old = FRESHNESS_MAP[freshness_label]
     with f2:
         work_mode = st.selectbox("Work Mode", options=["Both", "On-site / Hybrid", "Remote Only"], index=0)
+    with f3:
+        exclude_raw = st.text_input(
+            "Exclude Titles (comma-separated)",
+            placeholder="e.g., Intern, Senior, Sales, BPO",
+            help="Filtered out before scoring to save time and API tokens.",
+        )
 
     if run_clicked:
-        if not api_key.strip() or not cv_text.strip():
-            st.error("Enter your Gemini API key in the sidebar and provide your CV above.")
+        if not cv_text.strip():
+            st.error("Provide your CV above before running a search.")
         else:
+            use_lite_mode = not bool(api_key.strip())
             jm.MY_CV = cv_text
             jm.MIN_SCORE = min_score
             jm.SEARCH_TERMS = [t.strip() for t in terms_raw.split(",") if t.strip()]
+
+            proxy_url = get_naukri_proxy()
+            jm.PROXIES = [proxy_url] if proxy_url else []
 
             targets = []
             if work_mode in ("Both", "On-site / Hybrid"):
@@ -401,20 +426,25 @@ with tab_scrape:
                 targets.append({"location": "India", "is_remote": True, "label": "Remote"})
             jm.SEARCH_TARGETS = targets
 
-            os.environ["GEMINI_API_KEY"] = api_key.strip()
+            if not use_lite_mode:
+                os.environ["GEMINI_API_KEY"] = api_key.strip()
+
             st.session_state.docx_cache = {
                 k: v for k, v in st.session_state.docx_cache.items() if not k.startswith("job_")
             }
             st.session_state.outreach_cache = {}
             st.session_state.is_demo = False
+            st.session_state.is_lite_mode = use_lite_mode
             for k in list(st.session_state.keys()):
                 if k.startswith("sel_"):
                     del st.session_state[k]
 
+            boards_label = "Indeed, LinkedIn" + (", Naukri" if include_naukri else "")
             with st.status("Running Job Radar...", expanded=True) as status:
-                st.write("Scraping listings from Indeed, LinkedIn, Google, and Naukri...")
+                st.write(f"Scraping listings from {boards_label}...")
                 jobs_df = jm.fetch_recent_jobs(
                     include_linkedin_desc=include_linkedin_desc,
+                    include_naukri=include_naukri,
                     hours_old=hours_old,
                 )
 
@@ -424,23 +454,43 @@ with tab_scrape:
                     st.session_state.matches = []
                     st.session_state.total_fetched = 0
                 else:
+                    total_raw = len(jobs_df)
+                    exclude_terms = [t.strip() for t in exclude_raw.split(",") if t.strip()]
+                    if exclude_terms:
+                        jobs_df = jm.filter_negative_keywords(jobs_df, exclude_terms)
+                        removed = total_raw - len(jobs_df)
+                        if removed > 0:
+                            st.write(f"Filtered out {removed} jobs matching excluded title keywords.")
+
                     st.session_state.total_fetched = len(jobs_df)
                     subset = jobs_df.head(max_jobs)
-                    st.write(f"Fetched {len(jobs_df)} unique jobs. Scoring top {len(subset)}...")
-                    st.session_state.matches = jm.evaluate_jobs(subset)
-                    if getattr(jm, "LAST_RATE_LIMIT_HIT", False):
+
+                    if subset.empty:
+                        status.update(label="No jobs left after filtering", state="complete")
+                        st.session_state.matches = []
+                    elif use_lite_mode:
+                        st.write(f"Fetched {len(jobs_df)} unique jobs. Scoring top {len(subset)} in Lite Mode (TF-IDF)...")
+                        st.session_state.matches = jm.evaluate_jobs_tfidf(subset, cv_text, min_score=min_score)
                         status.update(
-                            label=f"Partial results — {len(st.session_state.matches)} matches found (rate limit hit)",
+                            label=f"Done (Lite Mode) — {len(st.session_state.matches)} matches found",
                             state="complete",
-                        )
-                        st.warning(
-                            "Gemini free-tier rate limit reached mid-run. Showing all matches scored so far—wait ~60 seconds before running another batch."
                         )
                     else:
-                        status.update(
-                            label=f"Done — {len(st.session_state.matches)} matches found",
-                            state="complete",
-                        )
+                        st.write(f"Fetched {len(jobs_df)} unique jobs. Batch-scoring top {len(subset)} with Gemini (5/call)...")
+                        st.session_state.matches = jm.evaluate_jobs(subset, batch_size=5)
+                        if getattr(jm, "LAST_RATE_LIMIT_HIT", False):
+                            status.update(
+                                label=f"Partial results — {len(st.session_state.matches)} matches found (rate limit hit)",
+                                state="complete",
+                            )
+                            st.warning(
+                                "Gemini free-tier rate limit reached mid-run. Showing all matches scored so far—wait ~60 seconds before running another batch."
+                            )
+                        else:
+                            status.update(
+                                label=f"Done — {len(st.session_state.matches)} matches found",
+                                state="complete",
+                            )
 
     if st.session_state.matches:
         matches = st.session_state.matches
@@ -450,7 +500,7 @@ with tab_scrape:
             demo_msg_col, demo_clear_col = st.columns([4, 1])
             with demo_msg_col:
                 st.caption(
-                    "Showing sample demo results. Add your Gemini API key in the sidebar to run a live search with your own CV."
+                    "Showing sample demo results. Upload your CV to run a live Lite Mode search, or add a Gemini API key for full AI mode."
                 )
             with demo_clear_col:
                 if st.button("Clear Demo", use_container_width=True):
@@ -458,6 +508,10 @@ with tab_scrape:
                     st.session_state.total_fetched = 0
                     st.session_state.is_demo = False
                     st.rerun()
+        elif st.session_state.is_lite_mode:
+            st.caption(
+                "Scored in **Lite Mode (TF-IDF keyword similarity)** — no API key used. Add a free Gemini key in the sidebar to generate tailored `.docx` resumes or AI outreach notes."
+            )
 
         m1, m2, m3 = st.columns(3)
         m1.metric("Unique Jobs Fetched", st.session_state.total_fetched)
@@ -511,7 +565,7 @@ with tab_scrape:
 
         if gen_selected:
             if not api_key.strip():
-                st.error("Enter your Gemini API key in the sidebar first.")
+                st.error("Enter your Gemini API key in the sidebar first to generate tailored .docx resumes.")
             else:
                 progress = st.progress(0, text="Starting CV generation...")
                 total = len(selected_indices)
